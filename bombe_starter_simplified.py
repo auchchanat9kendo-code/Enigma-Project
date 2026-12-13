@@ -106,7 +106,32 @@ def _core_tables(order: tuple[str, str, str], positions: str, last_index: int) -
     No plugboard. Rotor stepping occurs once BEFORE each table is sampled.
     It reuses Phase 1's public Rotor interface, not private machine fields.
     """
-    raise NotImplementedError('TODO 4: _core_tables')
+    left, middle, right = (
+        Rotor(name, *ROTOR_SPECS[name], position=letter)
+        for name, letter in zip(order, positions)
+    )
+    reflector = Reflector(REFLECTOR_B)
+    tables = []
+    for _ in range(last_index + 1):
+        right_at_notch = right.at_notch
+        middle_at_notch = middle.at_notch
+        if middle_at_notch:
+            left.advance()
+        if right_at_notch or middle_at_notch:
+            middle.advance()
+        right.advance()
+
+        table = []
+        for x in range(26):
+            signal = x
+            for rotor in (right, middle, left):
+                signal = rotor.forward(signal)
+            signal = reflector.reflect(signal)
+            for rotor in (left, middle, right):
+                signal = rotor.backward(signal)
+            table.append(signal)
+        tables.append(tuple(table))
+    return tables
 
 
 def _assign(mapping: dict[str, str], a: str, b: str) -> bool:
@@ -191,7 +216,34 @@ class BombeSimulator:
         An unvisited edge remains UNCHECKED; a success is a *possible* stop,
         not proof that a complete plugboard consistent with the crib exists.
         """
-        raise NotImplementedError('TODO 5: BombeSimulator.propagate')
+        for letter in (test_letter, guessed_partner):
+            if len(letter) != 1 or letter not in ALPHABET:
+                raise ValueError('Expected one uppercase letter A-Z')
+        tables = _core_tables(order, positions, max(i for i, _, _ in menu.edges))
+        mapping = {}
+        _assign(mapping, test_letter, guessed_partner)
+        changed = True
+        while changed:
+            changed = False
+            for i, plain, cipher in menu.edges:
+                # R_i is its own inverse, so the rule works in both directions.
+                for known, other in ((plain, cipher), (cipher, plain)):
+                    if known in mapping:
+                        output = tables[i][ALPHABET.index(mapping[known])]
+                        if _assign(mapping, other, ALPHABET[output]):
+                            changed = True
+            if _pair_count(mapping) > max_pairs:
+                break
+        if _pair_count(mapping) > max_pairs:
+            raise ValueError('Too many plugboard pairs')
+        checked = sum(p in mapping or c in mapping for _, p, c in menu.edges)
+        return {
+            'mapping': dict(mapping),
+            'pairs': tuple(sorted(a + b for a, b in mapping.items() if a < b)),
+            'fixed': tuple(sorted(a for a, b in mapping.items() if a == b)),
+            'checked_edges': checked,
+            'unresolved_edges': len(menu.edges) - checked,
+        }
 
     def run_menu(self, menu: CribMenu, order: tuple[str, str, str],
                  positions_to_try, test_letter: str | None = None,
@@ -201,7 +253,28 @@ class BombeSimulator:
         Recommended initial exercise: supply 2-5 possible initial windows, NOT
         all 17,576. The optional partner list enables a classroom hypothesis.
         """
-        raise NotImplementedError('TODO 6: BombeSimulator.run_menu')
+        if test_letter is None:
+            test_letter = menu.suggested_test_letter()
+        stops = []
+        for positions in positions_to_try:
+            # Reject bad settings here, so they are not mistaken for contradictions.
+            make_machine(positions=positions, order=order)
+            positions = positions.upper()
+            for partner in partners:
+                try:
+                    info = self.propagate(menu, order, positions, test_letter,
+                                          partner, max_pairs)
+                except ValueError:
+                    continue
+                stops.append({
+                    'order': tuple(order),
+                    'positions': positions,
+                    'offset': menu.offset,
+                    'test_letter': test_letter,
+                    'guessed_partner': partner,
+                    **info,
+                })
+        return stops
 
 
 class CandidateChecker:
